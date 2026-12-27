@@ -16,6 +16,11 @@ VCPUS=2
 DISK_SIZE="30G"
 K8S_VERSION="1.32"
 POD_CIDR="10.244.0.0/16"
+MASTER_DEFAULT_IP="192.168.122.10"
+WORKER_DEFAULT_IP="192.168.122.11"
+GATEWAY="192.168.122.1"
+DNS_SERVER="192.168.122.1"
+STATIC_IP=""
 INIT_CLUSTER=""
 JOIN_CMD=""
 WAIT_IP=false
@@ -34,6 +39,7 @@ Options:
   -c, --vcpus N          vCPU count (default: ${VCPUS})
   -d, --disk SIZE        Disk size (default: ${DISK_SIZE})
   -k, --k8s-version VER  Kubernetes minor version (default: ${K8S_VERSION})
+      --ip IP            Static IPv4 address (default: ${MASTER_DEFAULT_IP} for master, ${WORKER_DEFAULT_IP} for worker)
       --init             (master only) Run kubeadm init, copy admin.conf, and install Flannel (default for master)
       --no-init          (master only) Skip kubeadm init and Flannel installation
       --join "CMD"       (worker only) Run the given kubeadm join command after setup
@@ -91,6 +97,8 @@ while [[ $# -gt 0 ]]; do
       DISK_SIZE="$2"; shift 2 ;;
     -k|--k8s-version)
       K8S_VERSION="$2"; shift 2 ;;
+    --ip)
+      STATIC_IP="$2"; shift 2 ;;
     --init)
       INIT_CLUSTER=true; shift ;;
     --no-init)
@@ -109,6 +117,14 @@ while [[ $# -gt 0 ]]; do
       exit 1 ;;
   esac
 done
+
+if [[ -z "$STATIC_IP" ]]; then
+  if [[ "$ROLE" == "master" ]]; then
+    STATIC_IP="$MASTER_DEFAULT_IP"
+  else
+    STATIC_IP="$WORKER_DEFAULT_IP"
+  fi
+fi
 
 if [[ -z "$INIT_CLUSTER" ]]; then
   if [[ "$ROLE" == "master" ]]; then
@@ -156,7 +172,25 @@ if [[ -e "$DISK_PATH" ]]; then
 fi
 
 USER_DATA_FILE="$(mktemp --suffix=-cloud-init.yaml)"
-trap 'rm -f "$USER_DATA_FILE"' EXIT
+NETWORK_CONFIG_FILE="$(mktemp --suffix=-network-config.yaml)"
+trap 'rm -f "$USER_DATA_FILE" "$NETWORK_CONFIG_FILE"' EXIT
+
+cat > "$NETWORK_CONFIG_FILE" <<EOF
+version: 2
+ethernets:
+  default-nic:
+    match:
+      driver: virtio*
+    dhcp4: false
+    addresses:
+      - ${STATIC_IP}/24
+    routes:
+      - to: default
+        via: ${GATEWAY}
+    nameservers:
+      addresses:
+        - ${DNS_SERVER}
+EOF
 
 cat > "$USER_DATA_FILE" <<EOF
 #cloud-config
@@ -236,7 +270,7 @@ fi
 echo "Creating qcow2 disk: $DISK_PATH ($DISK_SIZE)..."
 sudo qemu-img create -f qcow2 -F qcow2 -b "$BASE_IMG" "$DISK_PATH" "$DISK_SIZE"
 
-echo "Creating VM: $VM_NAME (role=$ROLE, hostname=$HOSTNAME, mem=${MEMORY}MB, vcpus=$VCPUS, k8s=v${K8S_VERSION})..."
+echo "Creating VM: $VM_NAME (role=$ROLE, hostname=$HOSTNAME, ip=$STATIC_IP, mem=${MEMORY}MB, vcpus=$VCPUS, k8s=v${K8S_VERSION})..."
 sudo virt-install \
   --name "$VM_NAME" \
   --memory "$MEMORY" \
@@ -245,27 +279,14 @@ sudo virt-install \
   --disk "path=${DISK_PATH},format=qcow2" \
   --os-variant "$OS_VARIANT" \
   --import \
-  --cloud-init "user-data=${USER_DATA_FILE}" \
+  --cloud-init "user-data=${USER_DATA_FILE},network-config=${NETWORK_CONFIG_FILE}" \
   --network network=default \
   --graphics none \
   --noautoconsole
 
 if [[ "$WAIT_IP" == true ]]; then
-  echo "Waiting for $VM_NAME to obtain an IP address..."
-  IP=""
-  for _ in $(seq 1 30); do
-    IP="$(sudo virsh domifaddr "$VM_NAME" 2>/dev/null | awk '/ipv4/ {split($4, a, "/"); print a[1]; exit}')"
-    if [[ -n "$IP" ]]; then
-      break
-    fi
-    sleep 2
-  done
-  if [[ -n "$IP" ]]; then
-    echo "VM '$VM_NAME' IP: $IP"
-    echo "SSH: ssh rashid@${IP}"
-  else
-    echo "Timed out waiting for IP. Check with: sudo virsh domifaddr $VM_NAME"
-  fi
+  echo "VM '$VM_NAME' static IP: $STATIC_IP"
+  echo "SSH: ssh -i ~/.ssh/debian rashid@${STATIC_IP}"
 fi
 
 echo "Done! Cloud-init is finishing package installation inside '$VM_NAME'."
