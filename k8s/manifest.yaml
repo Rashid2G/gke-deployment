@@ -14,7 +14,8 @@ spec:
     spec:
       containers:
         - name: visitor-counter
-          image: YOUR_IMAGE_URI
+          image: ghcr.io/rashid2g/visitor-counter:latest
+          imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8080
           env:
