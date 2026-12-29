@@ -4,7 +4,7 @@ This repo deploys a simple Python Flask **visitor counter** web app (`GET /` inc
 
 - **Containerization:** Docker packages the Flask app from [`app/`](app/).
 - **Local deployment:** [`local-k8s/create-k8s-node.sh`](local-k8s/create-k8s-node.sh) uses **libvirt** (`virt-install` + `cloud-init`) and **kubeadm** to spin up local Kubernetes nodes.
-- **GCP deployment:** **OpenTofu/Terraform** in [`terraform/`](terraform/) provisions a single-node **GKE** cluster, while **gcloud** pushes the image to Artifact Registry and **kubectl** applies [`k8s/manifest.yaml`](k8s/manifest.yaml) to expose it via a `LoadBalancer`.
+- **GCP deployment:** **OpenTofu/Terraform** in [`terraform/`](terraform/) provisions a single-node **GKE** cluster, while **kubectl** applies [`k8s/manifest.yaml`](k8s/manifest.yaml) (using the prebuilt GHCR image by default, or an optional Artifact Registry image) to expose it via a `LoadBalancer`.
 
 ## Local Kubernetes Quickstart
 
@@ -64,3 +64,35 @@ Because local `kubeadm` has no cloud `LoadBalancer`, `EXTERNAL-IP` stays `<pendi
 curl http://192.168.122.11:<NODE_PORT>/health
 curl http://192.168.122.11:<NODE_PORT>/
 ```
+
+## GKE Setup (OpenTofu)
+
+The OpenTofu files in [`terraform/`](terraform/) enable the required GCP APIs, create a node service account, and provision a single-node zonal GKE cluster.
+
+### What you need
+- A GCP project with billing enabled and permissions to enable APIs, manage IAM, and create GKE clusters.
+- [OpenTofu](https://opentofu.org/) (`tofu`) installed.
+- [Google Cloud CLI](https://cloud.google.com/sdk) (`gcloud`) authenticated via `gcloud auth application-default login`.
+- `kubectl` and `gke-gcloud-auth-plugin` to connect to the cluster and deploy [`k8s/manifest.yaml`](k8s/manifest.yaml).
+
+### Steps
+1. Copy [`terraform/terraform.tfvars.example`](terraform/terraform.tfvars.example) to `terraform/terraform.tfvars` and set `project_id` to your GCP project ID:
+   ```bash
+   cp terraform/terraform.tfvars.example terraform/terraform.tfvars
+   ```
+2. Initialize and apply from `terraform/`:
+   ```bash
+   cd terraform
+   tofu init
+   tofu apply
+   ```
+3. Connect `kubectl` and deploy the app:
+   ```bash
+   $(tofu output -raw get_credentials_command)
+   kubectl apply -f ../k8s/manifest.yaml
+   ```
+4. To tear down, delete the Kubernetes `LoadBalancer` first, then destroy the cluster:
+   ```bash
+   kubectl delete -f ../k8s/manifest.yaml
+   tofu destroy
+   ```
